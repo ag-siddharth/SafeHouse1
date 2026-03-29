@@ -1,0 +1,633 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SafeHaven — Boston Women's Resource Navigator</title>
+    <link rel="stylesheet" href="/static/css/styles.css">
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useRef, useCallback } = React;
+
+        // ════════════════════════════════════════════
+        //  API Helper
+        // ════════════════════════════════════════════
+        const api = {
+            recommend: (query, category, neighborhood) =>
+                fetch('/api/recommend', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ query, top_k: 12, category, neighborhood })
+                }).then(r => r.json()),
+            
+            getResources: (category) =>
+                fetch(`/api/resources${category ? `?category=${category}` : ''}`)
+                    .then(r => r.json()),
+            
+            getNeighborhoods: () =>
+                fetch('/api/neighborhoods').then(r => r.json()),
+            
+            getEmergency: () =>
+                fetch('/api/emergency').then(r => r.json()),
+            
+            getModelInfo: () =>
+                fetch('/api/model-info').then(r => r.json()),
+        };
+
+        // ════════════════════════════════════════════
+        //  Emergency Banner
+        // ════════════════════════════════════════════
+        function EmergencyBanner({ onExpand }) {
+            return (
+                <div className="emergency-banner">
+                    ⚠️ In immediate danger? Call <strong>911</strong> &nbsp;|&nbsp;
+                    National DV Hotline: <strong>1-800-799-7233</strong> &nbsp;|&nbsp;
+                    <a href="#" onClick={(e) => { e.preventDefault(); onExpand(); }}>
+                        View all emergency resources →
+                    </a>
+                </div>
+            );
+        }
+
+        // ════════════════════════════════════════════
+        //  Navigation
+        // ════════════════════════════════════════════
+        function Nav({ activeSection, onNavigate }) {
+            return (
+                <nav className="nav">
+                    <div className="nav-logo">
+                        <div className="logo-icon">🏠</div>
+                        SafeHaven
+                    </div>
+                    <ul className="nav-links">
+                        {['search', 'map', 'dashboard', 'about'].map(s => (
+                            <li key={s} 
+                                className={activeSection === s ? 'active' : ''} 
+                                onClick={() => onNavigate(s)}>
+                                {s === 'search' ? 'Find Help' : s === 'map' ? 'Map' : s === 'dashboard' ? 'Dashboard' : 'About'}
+                            </li>
+                        ))}
+                    </ul>
+                </nav>
+            );
+        }
+
+        // ════════════════════════════════════════════
+        //  Hero + Search
+        // ════════════════════════════════════════════
+        function HeroSearch({ onSearch, loading }) {
+            const [query, setQuery] = useState('');
+            const examples = [
+                "I need a safe place to stay tonight",
+                "I'm looking for childcare near Roxbury",
+                "I need mental health support",
+                "I'm pregnant and need prenatal care",
+                "Help finding job training programs",
+            ];
+
+            const handleSubmit = (e) => {
+                e.preventDefault();
+                if (query.trim()) onSearch(query);
+            };
+
+            return (
+                <section className="hero" id="search">
+                    <div className="hero-content">
+                        <h1>Find the help you need, <span>right now</span></h1>
+                        <p>
+                            Describe your situation in your own words. Our AI will match you 
+                            with the most relevant resources for women in Boston.
+                        </p>
+                        <form onSubmit={handleSubmit} className="search-container">
+                            <input
+                                className="search-box"
+                                type="text"
+                                placeholder="Describe what you need help with..."
+                                value={query}
+                                onChange={(e) => setQuery(e.target.value)}
+                            />
+                            <button className="search-btn" type="submit" disabled={loading}>
+                                {loading ? <span className="loading-spinner" /> : 'Find Help'}
+                            </button>
+                        </form>
+                        <div className="search-examples">
+                            {examples.map((ex, i) => (
+                                <span key={i} className="search-example" 
+                                      onClick={() => { setQuery(ex); onSearch(ex); }}>
+                                    {ex}
+                                </span>
+                            ))}
+                        </div>
+                    </div>
+                </section>
+            );
+        }
+
+        // ════════════════════════════════════════════
+        //  Urgency Alert
+        // ════════════════════════════════════════════
+        function UrgencyAlert({ urgency, emergencyContacts }) {
+            if (!urgency || !urgency.is_urgent) return null;
+            return (
+                <div className="urgency-alert">
+                    <h3>⚠️ It sounds like you may need immediate help</h3>
+                    <p style={{ fontSize: '14px', color: '#64748b', marginBottom: '12px' }}>
+                        Your safety is the priority. Please reach out to one of these resources:
+                    </p>
+                    {emergencyContacts.slice(0, 4).map((c, i) => (
+                        <div key={i} className="hotline">
+                            <span>{c.name}:</span>
+                            <span className="hotline-number">{c.number}</span>
+                        </div>
+                    ))}
+                </div>
+            );
+        }
+
+        // ════════════════════════════════════════════
+        //  Resource Card
+        // ════════════════════════════════════════════
+        function ResourceCard({ resource }) {
+            const r = resource;
+            return (
+                <div className="resource-card">
+                    {r.relevance_score > 0 && (
+                        <div className="score-badge">
+                            {Math.round(r.relevance_score * 100)}% match
+                        </div>
+                    )}
+                    <span className={`category-tag ${r.category}`}>{r.category.replace('_', ' ')}</span>
+                    <h3>{r.name}</h3>
+                    <div className="address">📍 {r.address}</div>
+                    <div className="description">{r.description}</div>
+                    <div className="services-list">
+                        {r.services.slice(0, 5).map((s, i) => (
+                            <span key={i} className="service-tag">{s}</span>
+                        ))}
+                        {r.services.length > 5 && (
+                            <span className="service-tag">+{r.services.length - 5} more</span>
+                        )}
+                    </div>
+                    <div className="card-footer">
+                        <span className="phone">📞 {r.phone}</span>
+                        <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                            {r.walk_in && <span className="walk-in-badge">Walk-in</span>}
+                            <span className="hours">{r.hours}</span>
+                        </div>
+                    </div>
+                </div>
+            );
+        }
+
+        // ════════════════════════════════════════════
+        //  Results Section
+        // ════════════════════════════════════════════
+        function ResultsSection({ results, urgency, emergencyContacts, query }) {
+            if (!results) return null;
+            return (
+                <section className="section">
+                    <UrgencyAlert urgency={urgency} emergencyContacts={emergencyContacts} />
+                    <div className="section-header">
+                        <h2>Recommended Resources</h2>
+                        <p>
+                            Found {results.length} resources matching: <em>"{query}"</em>
+                            {!urgency?.is_urgent && results.length > 0 && 
+                                ` — Top match: ${Math.round(results[0].relevance_score * 100)}% relevance`}
+                        </p>
+                    </div>
+                    <div className="results-grid">
+                        {results.map((r, i) => <ResourceCard key={r.id || i} resource={r} />)}
+                    </div>
+                </section>
+            );
+        }
+
+        // ════════════════════════════════════════════
+        //  Browse Section
+        // ════════════════════════════════════════════
+        function BrowseSection({ allResources }) {
+            const [filter, setFilter] = useState('all');
+            const categories = ['all', 'shelter', 'healthcare', 'safety', 'mental_health', 'family', 'support'];
+            
+            const filtered = filter === 'all' 
+                ? allResources 
+                : allResources.filter(r => r.category === filter);
+
+            return (
+                <section className="section">
+                    <div className="section-header">
+                        <h2>Browse All Resources</h2>
+                        <p>Explore {allResources.length} women's resources across Boston</p>
+                    </div>
+                    <div className="filter-tabs">
+                        {categories.map(c => (
+                            <button key={c} 
+                                    className={`filter-tab ${filter === c ? 'active' : ''}`}
+                                    onClick={() => setFilter(c)}>
+                                {c === 'all' ? 'All' : c.replace('_', ' ')}
+                            </button>
+                        ))}
+                    </div>
+                    <div className="results-grid">
+                        {filtered.map((r, i) => <ResourceCard key={r.id || i} resource={r} />)}
+                    </div>
+                </section>
+            );
+        }
+
+        // ════════════════════════════════════════════
+        //  Map Section
+        // ════════════════════════════════════════════
+        function MapSection({ resources }) {
+            const mapRef = useRef(null);
+            const mapInstance = useRef(null);
+
+            useEffect(() => {
+                if (mapInstance.current || !mapRef.current || resources.length === 0) return;
+
+                const map = L.map(mapRef.current).setView([42.3401, -71.0789], 12);
+                mapInstance.current = map;
+
+                L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+                    attribution: '© OpenStreetMap'
+                }).addTo(map);
+
+                const colorMap = {
+                    shelter: '#f59e0b',
+                    healthcare: '#3b82f6',
+                    safety: '#ec4899',
+                    mental_health: '#6366f1',
+                    family: '#10b981',
+                    support: '#8b5cf6'
+                };
+
+                resources.forEach(r => {
+                    if (r.lat && r.lng) {
+                        const color = colorMap[r.category] || '#6b7280';
+                        const icon = L.divIcon({
+                            html: `<div style="
+                                background:${color};
+                                width:14px;height:14px;
+                                border-radius:50%;
+                                border:2px solid white;
+                                box-shadow:0 2px 6px rgba(0,0,0,0.3);">
+                            </div>`,
+                            className: '',
+                            iconSize: [14, 14]
+                        });
+
+                        L.marker([r.lat, r.lng], { icon })
+                            .bindPopup(`
+                                <div style="min-width:200px">
+                                    <strong style="font-size:15px">${r.name}</strong><br>
+                                    <span style="color:#64748b;font-size:12px">${r.category.replace('_',' ').toUpperCase()}</span><br>
+                                    <span style="font-size:13px">📍 ${r.address}</span><br>
+                                    <span style="font-size:13px">📞 ${r.phone}</span><br>
+                                    ${r.walk_in ? '<span style="color:#059669;font-weight:700;font-size:12px">✓ Walk-in welcome</span>' : ''}
+                                </div>
+                            `)
+                            .addTo(map);
+                    }
+                });
+
+                setTimeout(() => map.invalidateSize(), 100);
+            }, [resources]);
+
+            return (
+                <section className="section" id="map">
+                    <div className="section-header">
+                        <h2>Resource Map</h2>
+                        <p>Interactive map of all women's resources in Boston</p>
+                    </div>
+                    <div style={{ display: 'flex', gap: '12px', justifyContent: 'center', marginBottom: '16px', flexWrap: 'wrap' }}>
+                        {[
+                            ['shelter', '#f59e0b', 'Shelters'],
+                            ['healthcare', '#3b82f6', 'Healthcare'],
+                            ['safety', '#ec4899', 'Safety'],
+                            ['mental_health', '#6366f1', 'Mental Health'],
+                            ['family', '#10b981', 'Family'],
+                            ['support', '#8b5cf6', 'Support']
+                        ].map(([cat, color, label]) => (
+                            <span key={cat} style={{ fontSize: '13px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                <span style={{ width: 12, height: 12, borderRadius: '50%', background: color, display: 'inline-block' }} />
+                                {label}
+                            </span>
+                        ))}
+                    </div>
+                    <div ref={mapRef} className="map-container" />
+                </section>
+            );
+        }
+
+        // ════════════════════════════════════════════
+        //  Dashboard Section
+        // ════════════════════════════════════════════
+        function DashboardSection({ neighborhoodData }) {
+            const chartRef = useRef(null);
+            const chartInstance = useRef(null);
+
+            useEffect(() => {
+                if (!chartRef.current || !neighborhoodData.length) return;
+                if (chartInstance.current) chartInstance.current.destroy();
+
+                const sorted = [...neighborhoodData].sort((a, b) => b.need_score - a.need_score);
+                const labels = sorted.map(n => n.neighborhood);
+                const scores = sorted.map(n => n.need_score);
+                const colors = scores.map(s => 
+                    s >= 70 ? '#f43f5e' : s >= 50 ? '#f97316' : s >= 30 ? '#eab308' : '#10b981'
+                );
+
+                chartInstance.current = new Chart(chartRef.current, {
+                    type: 'bar',
+                    data: {
+                        labels,
+                        datasets: [{
+                            label: 'Need Score',
+                            data: scores,
+                            backgroundColor: colors,
+                            borderRadius: 6,
+                            borderSkipped: false,
+                        }]
+                    },
+                    options: {
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        plugins: {
+                            legend: { display: false },
+                            title: {
+                                display: true,
+                                text: 'Neighborhood Need Score (Random Forest Model)',
+                                font: { size: 16, family: 'Plus Jakarta Sans', weight: '700' },
+                                color: '#1e293b'
+                            }
+                        },
+                        scales: {
+                            y: { beginAtZero: true, max: 100, title: { display: true, text: 'Need Score (0-100)' } },
+                            x: { ticks: { maxRotation: 45 } }
+                        }
+                    }
+                });
+            }, [neighborhoodData]);
+
+            const topNeeds = [...neighborhoodData].sort((a, b) => b.need_score - a.need_score);
+
+            return (
+                <section className="section" id="dashboard">
+                    <div className="section-header">
+                        <h2>Neighborhood Analytics</h2>
+                        <p>ML-powered analysis of unmet needs for women's services across Boston</p>
+                    </div>
+
+                    <div className="dashboard-grid">
+                        <div className="dash-card">
+                            <div className="dash-value">{neighborhoodData.length}</div>
+                            <div className="dash-label">Neighborhoods Analyzed</div>
+                        </div>
+                        <div className="dash-card">
+                            <div className="dash-value" style={{color:'#e11d48'}}>
+                                {topNeeds.filter(n => n.risk_level === 'critical' || n.risk_level === 'high').length}
+                            </div>
+                            <div className="dash-label">High-Need Areas</div>
+                        </div>
+                        <div className="dash-card">
+                            <div className="dash-value">
+                                {topNeeds.length > 0 ? topNeeds[0].neighborhood : '—'}
+                            </div>
+                            <div className="dash-label">Highest Need</div>
+                        </div>
+                        <div className="dash-card">
+                            <div className="dash-value">10</div>
+                            <div className="dash-label">Health Features Used</div>
+                        </div>
+                    </div>
+
+                    <div style={{ height: '400px', background: 'white', borderRadius: '16px', padding: '20px', border: '1px solid #e2e8f0', marginBottom: '40px' }}>
+                        <canvas ref={chartRef} />
+                    </div>
+
+                    <h3 style={{ fontFamily: 'Plus Jakarta Sans, sans-serif', fontSize: '20px', fontWeight: 700, marginBottom: '16px', color: '#1e293b' }}>
+                        Neighborhood Breakdown
+                    </h3>
+                    <div className="neighborhood-grid">
+                        {topNeeds.map((n, i) => (
+                            <div key={i} className="neighborhood-card">
+                                <h4>{n.neighborhood}</h4>
+                                <div className={`risk-label ${n.risk_level}`}>
+                                    {n.risk_level} need — Score: {n.need_score}
+                                </div>
+                                <div className="risk-bar">
+                                    <div className={`risk-bar-fill ${n.risk_level}`} 
+                                         style={{ width: `${n.need_score}%` }} />
+                                </div>
+                                <div style={{ marginTop: '12px' }}>
+                                    <div className="stat-row">
+                                        <span className="stat-label">Poverty Rate (Women)</span>
+                                        <span className="stat-value">{n.stats.poverty_rate}%</span>
+                                    </div>
+                                    <div className="stat-row">
+                                        <span className="stat-label">DV Rate</span>
+                                        <span className="stat-value">{n.stats.dv_rate}%</span>
+                                    </div>
+                                    <div className="stat-row">
+                                        <span className="stat-label">Uninsured</span>
+                                        <span className="stat-value">{n.stats.uninsured_rate}%</span>
+                                    </div>
+                                    <div className="stat-row">
+                                        <span className="stat-label">Healthcare Access</span>
+                                        <span className="stat-value">{n.stats.healthcare_access}/100</span>
+                                    </div>
+                                </div>
+                                {n.key_factors.length > 0 && n.key_factors[0] !== 'Within expected ranges' && (
+                                    <div style={{ marginTop: '8px' }}>
+                                        {n.key_factors.map((f, j) => (
+                                            <span key={j} className="service-tag" style={{ margin: '2px', display: 'inline-block', fontSize: '10px' }}>
+                                                ⚠ {f}
+                                            </span>
+                                        ))}
+                                    </div>
+                                )}
+                            </div>
+                        ))}
+                    </div>
+                </section>
+            );
+        }
+
+        // ════════════════════════════════════════════
+        //  About / Model Info Section
+        // ════════════════════════════════════════════
+        function AboutSection({ modelInfo }) {
+            return (
+                <section className="section" id="about">
+                    <div className="section-header">
+                        <h2>How SafeHaven Works</h2>
+                        <p>Three machine learning models power intelligent resource matching</p>
+                    </div>
+                    <div className="model-cards">
+                        <div className="model-card">
+                            <h3>🔍 Resource Recommender</h3>
+                            <div className="model-type">TF-IDF + Cosine Similarity</div>
+                            <p>
+                                Uses Natural Language Processing to understand your description 
+                                and match it against our database of {modelInfo?.recommender?.total_resources || 25} resources. 
+                                The TF-IDF vectorizer converts text into numerical features, 
+                                then cosine similarity ranks the most relevant resources.
+                            </p>
+                        </div>
+                        <div className="model-card">
+                            <h3>🚨 Urgency Classifier</h3>
+                            <div className="model-type">
+                                Logistic Regression — F1: {modelInfo?.urgency_classifier?.cv_f1_score || '0.97'}
+                            </div>
+                            <p>
+                                Trained on labeled crisis and non-crisis messages to detect when 
+                                someone needs immediate help. Uses TF-IDF features with balanced 
+                                class weights to minimize false negatives. When urgency is detected, 
+                                emergency resources are shown first.
+                            </p>
+                        </div>
+                        <div className="model-card">
+                            <h3>📊 Neighborhood Need Scorer</h3>
+                            <div className="model-type">Random Forest Regressor — 100 estimators</div>
+                            <p>
+                                Analyzes 10 health and socioeconomic features per neighborhood 
+                                (poverty rates, domestic violence rates, healthcare access, etc.) 
+                                to produce a composite need score. Helps identify which areas 
+                                need the most investment in women's services.
+                            </p>
+                        </div>
+                    </div>
+                    
+                    <div style={{ marginTop: '40px', textAlign: 'center' }}>
+                        <div className="section-header">
+                            <h2>Data Sources</h2>
+                            <p>Built on real, publicly available Boston data</p>
+                        </div>
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '12px', justifyContent: 'center' }}>
+                            {[
+                                'data.boston.gov — Community Centers & Hospitals',
+                                'Boston Public Health Commission — Shelter & Health Data',
+                                'CDC PLACES — Health Metrics by Census Tract',
+                                'Status of Women in the States (IWPR) — State-Level Stats',
+                                'Curated Women\'s Resource Database — 25 Organizations'
+                            ].map((src, i) => (
+                                <span key={i} style={{
+                                    background: '#f3e8ff', color: '#6b21a8',
+                                    padding: '8px 16px', borderRadius: '8px',
+                                    fontSize: '13px', fontWeight: 500
+                                }}>
+                                    {src}
+                                </span>
+                            ))}
+                        </div>
+                    </div>
+                </section>
+            );
+        }
+
+        // ════════════════════════════════════════════
+        //  Footer
+        // ════════════════════════════════════════════
+        function Footer() {
+            return (
+                <footer className="footer">
+                    <p>
+                        <strong>SafeHaven</strong> — Built for 
+                        <a href="#"> SHEHack'26</a> by Khoury SHEROS of Color &amp; ACM-W
+                    </p>
+                    <p style={{ marginTop: '8px', fontSize: '12px', color: '#94a3b8' }}>
+                        Powered by scikit-learn · Flask · React · Leaflet · OpenStreetMap<br/>
+                        Data from data.boston.gov · Boston Public Health Commission · CDC PLACES
+                    </p>
+                </footer>
+            );
+        }
+
+        // ════════════════════════════════════════════
+        //  Main App
+        // ════════════════════════════════════════════
+        function App() {
+            const [results, setResults] = useState(null);
+            const [urgency, setUrgency] = useState(null);
+            const [lastQuery, setLastQuery] = useState('');
+            const [allResources, setAllResources] = useState([]);
+            const [neighborhoodData, setNeighborhoodData] = useState([]);
+            const [emergencyContacts, setEmergencyContacts] = useState([]);
+            const [modelInfo, setModelInfo] = useState(null);
+            const [loading, setLoading] = useState(false);
+            const [activeSection, setActiveSection] = useState('search');
+            const [showEmergency, setShowEmergency] = useState(false);
+
+            // Load initial data
+            useEffect(() => {
+                api.getResources().then(d => setAllResources(d.resources || []));
+                api.getNeighborhoods().then(d => setNeighborhoodData(d.neighborhoods || []));
+                api.getEmergency().then(d => setEmergencyContacts(d.emergency_contacts || []));
+                api.getModelInfo().then(d => setModelInfo(d));
+            }, []);
+
+            const handleSearch = async (query) => {
+                setLoading(true);
+                setLastQuery(query);
+                try {
+                    const data = await api.recommend(query);
+                    setResults(data.results);
+                    setUrgency(data.urgency);
+                } catch (err) {
+                    console.error('Search failed:', err);
+                }
+                setLoading(false);
+            };
+
+            const handleNavigate = (section) => {
+                setActiveSection(section);
+                const el = document.getElementById(section);
+                if (el) el.scrollIntoView({ behavior: 'smooth' });
+            };
+
+            return (
+                <div>
+                    <EmergencyBanner onExpand={() => setShowEmergency(!showEmergency)} />
+                    {showEmergency && (
+                        <div style={{ maxWidth: 680, margin: '0 auto', padding: '20px' }}>
+                            <UrgencyAlert 
+                                urgency={{ is_urgent: true }} 
+                                emergencyContacts={emergencyContacts} 
+                            />
+                        </div>
+                    )}
+                    <Nav activeSection={activeSection} onNavigate={handleNavigate} />
+                    <HeroSearch onSearch={handleSearch} loading={loading} />
+                    
+                    {results && (
+                        <ResultsSection 
+                            results={results} 
+                            urgency={urgency} 
+                            emergencyContacts={emergencyContacts}
+                            query={lastQuery}
+                        />
+                    )}
+
+                    <BrowseSection allResources={allResources} />
+                    <MapSection resources={allResources} />
+                    <DashboardSection neighborhoodData={neighborhoodData} />
+                    <AboutSection modelInfo={modelInfo} />
+                    <Footer />
+                </div>
+            );
+        }
+
+        // ── Mount ────────────────────────────────
+        ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+    </script>
+</body>
+</html>
